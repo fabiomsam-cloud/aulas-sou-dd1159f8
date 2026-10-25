@@ -109,6 +109,19 @@ footer a{color:#9fc4cf;text-decoration:none}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,152,0,.5)}70%{box-shadow:0 0 0 9px rgba(255,152,0,0)}100%{box-shadow:0 0 0 0 rgba(255,152,0,0)}}
 @media (max-width:420px){.card{padding:22px 18px 20px}}
+/* 25/10 · página de AULAS (Fase 4 dos funis): player + lista, progresso rastreado */
+.aulas{background:var(--paper);color:var(--ink);border-radius:18px;padding:18px;box-shadow:0 24px 60px rgba(0,10,14,.45);animation:rise .5s .24s ease both}
+.aulas .player{position:relative;width:100%;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#000}
+.aulas .player iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+.aulas .msg{color:var(--muted);font-size:13.5px;margin:12px 0 6px;line-height:1.5}
+.aulas .lista{display:flex;flex-direction:column;gap:6px;margin-top:10px}
+.aulas .item{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:10px;padding:9px 12px;cursor:pointer;text-align:left;background:#fff;font:inherit;color:var(--ink)}
+.aulas .item.on{border-color:var(--cyan);background:#eef8fb}
+.aulas .item .n{font-weight:800;color:var(--cyan);min-width:26px}
+.aulas .item .t{flex:1;font-size:14px;font-weight:600}
+.aulas .item .ok{font-size:12px;color:#1cab52;font-weight:700}
+.aulas .gate label{margin-top:0}
+.aulas .gate .cta{margin-top:10px}
 .btn-grupo{font-size:17px !important;padding:18px 22px !important;animation:pulsa 1.6s ease-in-out infinite}
 @keyframes pulsa{0%,100%{transform:scale(1)}50%{transform:scale(1.03)}}
 .btn-grupo-alt{display:block;margin:12px auto 0;text-align:center;font-size:14px;font-weight:700;color:#1cab52;text-decoration:underline}
@@ -135,7 +148,23 @@ footer a{color:#9fc4cf;text-decoration:none}
         <span id="m-concurso"></span>
       </div>
 
-      <div class="card">
+      <div class="aulas" id="aulas" style="display:none">
+        <div class="gate" id="aulas-gate" style="display:none">
+          <h2>Libere as aulas</h2>
+          <p class="sub">Digite o WhatsApp que você usou no cadastro — é assim que a Anne acompanha o seu progresso.</p>
+          <label for="aulas-whats">WhatsApp</label>
+          <input id="aulas-whats" type="tel" inputmode="numeric" placeholder="(92) 99999-9999">
+          <div class="field-err" id="e-aulas-whats">Digite seu WhatsApp com DDD.</div>
+          <button class="cta" id="aulas-liberar" type="button">ASSISTIR ÀS AULAS</button>
+        </div>
+        <div id="aulas-conteudo" style="display:none">
+          <div class="player"><div id="yt-player"></div></div>
+          <p class="msg" id="aulas-msg"></p>
+          <div class="lista" id="aulas-lista"></div>
+        </div>
+      </div>
+
+      <div class="card" id="card">
         <form id="form" novalidate>
           <h2>Baixe o material desta aula</h2>
           <p class="sub">Preencha seus dados e receba o material agora — e, se quiser, monte seu plano de estudos com a Anne, nossa consultora de aprovação.</p>
@@ -357,6 +386,15 @@ async function init() {
       $("form").querySelector(".sub").textContent = "Preencha seus dados e receba agora o acesso às aulas gratuitas.";
       $("btn-enviar").textContent = "QUERO ASSISTIR ÀS AULAS";
     }
+    if (pagina.tipo === "aulas") {
+      document.title = pagina.titulo + " · Aulas Gratuitas · SCVP";
+      document.querySelector(".badge").textContent = "Aulas gratuitas";
+      $("m-disciplina").style.display = "none"; $("m-professor").style.display = "none";
+      $("card").style.display = "none"; $("aulas").style.display = "block";
+      $("loading").style.display = "none"; $("conteudo").style.display = "block";
+      iniciarAulas();
+      return;
+    }
     if (pagina.perguntar_aluno) {
       $("aluno-wrap").style.display = "block";
       if (pagina.aluno_label) $("aluno-label").textContent = pagina.aluno_label;
@@ -464,6 +502,7 @@ $("form").addEventListener("submit", async (ev) => {
     payload.page_url = location.href.split("#")[0];
     const r = await api(null, payload);
     registroId = r.registro_id; anneHref = r.anne_url;
+    try { localStorage.setItem("scvp_whats", whats); } catch (_) {}   // 25/10: a página de aulas reconhece o lead sem pedir de novo
     // com pergunta qualificadora, o link do grupo vem SÓ na resposta (e só para qualificado)
     if (quals.length) redirectHref = r.redirect_url || null; else if (r.redirect_url) redirectHref = r.redirect_url;
     desqualificado = !!r.desqualificado;
@@ -482,6 +521,83 @@ $("form").addEventListener("submit", async (ev) => {
   }
   btn.disabled = false; btn.textContent = btnLabel;
 });
+
+// ================================================================ 25/10 · AULAS rastreadas (Fase 4 dos funis)
+// Identidade: token t (conversation_id da Anne, vem no link) ou WhatsApp (digitado uma vez, guardado no navegador).
+// Progresso: a cada 5 s lê o player; manda 25/50/75/100% por vídeo (op aula_view); o servidor grava "aula assistida" aos 50%.
+let ytPlayer = null, aulaAtual = null, aulasVideos = [], aulaMarcos = {}, aulaTimer = null;
+const aulasToken = (qs.get("t") || "").replace(/[^\w-]/g, "").slice(0, 40) || null;
+function aulasWhats() { try { return localStorage.getItem("scvp_whats") || ""; } catch (_) { return ""; } }
+function iniciarAulas() {
+  aulasVideos = Array.isArray(pagina.videos) ? pagina.videos : [];
+  $("aulas-msg").textContent = pagina.aulas_msg || "Assista às aulas na ordem. A Anne acompanha o seu progresso pelo WhatsApp.";
+  if (!aulasToken && !aulasWhats() && pagina.aulas_gate !== false) { $("aulas-gate").style.display = "block"; return; }
+  mostrarAulas();
+}
+$("aulas-whats") && $("aulas-whats").addEventListener("input", (ev) => {
+  let d = ev.target.value.replace(/\D/g, "").slice(0, 11), out = "";
+  if (d.length > 0) out = "(" + d.slice(0, 2);
+  if (d.length >= 3) out += ") " + d.slice(2, d.length >= 11 ? 7 : 6);
+  if (d.length >= (d.length >= 11 ? 8 : 7)) out += "-" + d.slice(d.length >= 11 ? 7 : 6);
+  ev.target.value = out;
+});
+$("aulas-liberar") && $("aulas-liberar").addEventListener("click", () => {
+  const w = $("aulas-whats").value.replace(/\D/g, "");
+  if (invalid("aulas-whats", "e-aulas-whats", w.length < 10)) return;
+  try { localStorage.setItem("scvp_whats", w); } catch (_) {}
+  $("aulas-gate").style.display = "none"; mostrarAulas();
+});
+function mostrarAulas() {
+  $("aulas-conteudo").style.display = "block";
+  if (window.YT && window.YT.Player) montarPlayer(); else {
+    window.onYouTubeIframeAPIReady = montarPlayer;
+    const tag = document.createElement("script"); tag.src = "https://www.youtube.com/iframe_api"; document.head.appendChild(tag);
+  }
+}
+function montarPlayer() {
+  const base = { playerVars: { rel: 0, modestbranding: 1, playsinline: 1 }, events: { onReady: aoProntoPlayer, onStateChange: aoMudarEstado } };
+  if (aulasVideos.length) ytPlayer = new YT.Player("yt-player", { ...base, videoId: aulasVideos[0].id });
+  else if (pagina.playlist) ytPlayer = new YT.Player("yt-player", { ...base, playerVars: { ...base.playerVars, listType: "playlist", list: pagina.playlist } });
+  else { $("aulas-msg").textContent = "As aulas desta página ainda não foram publicadas."; return; }
+}
+function aoProntoPlayer() {
+  if (aulasVideos.length) montarLista(aulasVideos.map(v => v.id), aulasVideos.map(v => v.titulo || ""));
+  else if (ytPlayer.getPlaylist) { const ids = ytPlayer.getPlaylist() || []; montarLista(ids, ids.map(() => "")); }
+  if (aulaTimer) clearInterval(aulaTimer);
+  aulaTimer = setInterval(medirProgresso, 5000);
+}
+function montarLista(ids, titulos) {
+  const lista = $("aulas-lista"); lista.innerHTML = "";
+  ids.forEach((id, i) => {
+    const b = document.createElement("button"); b.className = "item"; b.dataset.id = id;
+    b.innerHTML = '<span class="n">' + (i + 1) + '</span><span class="t">' + (titulos[i] ? titulos[i].replace(/[<>]/g, "") : "Aula " + (i + 1)) + '</span><span class="ok" id="ok-' + id + '"></span>';
+    b.addEventListener("click", () => { marcarAtual(id); if (aulasVideos.length) ytPlayer.loadVideoById(id); else ytPlayer.playVideoAt(i); });
+    lista.appendChild(b);
+  });
+  marcarAtual(ids[0]);
+}
+function marcarAtual(id) {
+  aulaAtual = id;
+  document.querySelectorAll(".aulas .item").forEach(el => el.classList.toggle("on", el.dataset.id === id));
+}
+function aoMudarEstado() {
+  try { const d = ytPlayer.getVideoData && ytPlayer.getVideoData(); if (d && d.video_id && d.video_id !== aulaAtual) marcarAtual(d.video_id); } catch (_) {}
+}
+function medirProgresso() {
+  if (!ytPlayer || !ytPlayer.getDuration) return;
+  let dur = 0, cur = 0, id = aulaAtual;
+  try { dur = ytPlayer.getDuration() || 0; cur = ytPlayer.getCurrentTime() || 0; const d = ytPlayer.getVideoData(); if (d && d.video_id) id = d.video_id; } catch (_) { return; }
+  if (!dur || !id) return;
+  const pct = Math.floor(100 * cur / dur);
+  const marcos = aulaMarcos[id] || (aulaMarcos[id] = {});
+  [25, 50, 75, 100].forEach((m) => {
+    if (pct >= m && !marcos[m]) {
+      marcos[m] = true;
+      api(null, { op: "aula_view", slug, video_id: id, pct: m, segundos: Math.round(cur), t: aulasToken, telefone: aulasWhats() || undefined })
+        .then((r) => { if (m >= 50) { const ok = $("ok-" + id); if (ok) ok.textContent = "✓ assistida"; } }).catch(() => {});
+    }
+  });
+}
 
 $("btn-anne").addEventListener("click", () => {
   if (pagina && pagina.tipo === "captura") return; // botão vira "assistir às aulas"

@@ -124,6 +124,7 @@ tbody td:first-child{color:var(--ink);font-weight:500;max-width:280px}
           <div class="radio-row">
             <button type="button" id="tipo-material" class="on" onclick="setTipo('material')">📥 Entregar material</button>
             <button type="button" id="tipo-captura" onclick="setTipo('captura')">🔗 Redirecionar para link</button>
+            <button type="button" id="tipo-aulas" onclick="setTipo('aulas')">🎬 Aulas rastreadas</button>
           </div>
         </div>
         <div class="row">
@@ -193,6 +194,15 @@ tbody td:first-child{color:var(--ink);font-weight:500;max-width:280px}
       </div>
       <div style="margin:4px 0 10px;color:var(--gold);font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em">Pixel Meta + qualificação — opcional</div>
       <div class="grid3">
+        <div class="row" id="aulas-wrap" style="display:none">
+          <label>Vídeos das aulas (um por linha: link ou ID do YouTube | título)</label>
+          <textarea id="f-videos" rows="5" placeholder="https://www.youtube.com/watch?v=XXXXXXXXXXX | Aula 1 — Lei 261/2023"></textarea>
+          <label>ou playlist do YouTube (link ou ID) — usada quando a lista acima está vazia</label>
+          <input id="f-playlist" type="text" placeholder="https://www.youtube.com/playlist?list=PL…">
+          <label>Mensagem acima da lista (opcional)</label>
+          <input id="f-aulas-msg" type="text" placeholder="Assista às aulas na ordem. A partir da 2ª aula a Anne entra em contato.">
+          <div style="color:var(--muted);font-size:12px;margin-top:6px">A página pede o WhatsApp uma vez (ou reconhece pelo link da Anne com &amp;t=…) e grava "aula assistida" aos 50% de cada vídeo. 2 aulas em 7 dias → a Anne transfere o lead ao agente vendedor.</div>
+        </div>
         <div class="row">
           <label>Pixel ID (Meta)</label>
           <input id="f-pixel" inputmode="numeric" placeholder="Ex.: 639941435037052">
@@ -419,8 +429,10 @@ function setTipo(t, keepAluno = false) {
   tipoPagina = t;
   $("tipo-material").classList.toggle("on", t === "material");
   $("tipo-captura").classList.toggle("on", t === "captura");
+  $("tipo-aulas").classList.toggle("on", t === "aulas");
   $("mats-wrap").style.display = t === "material" ? "block" : "none";
   $("redir-wrap").style.display = t === "captura" ? "block" : "none";
+  $("aulas-wrap").style.display = t === "aulas" ? "block" : "none";
   if (!keepAluno) $("f-perguntar-aluno").checked = t === "captura";
 }
 
@@ -551,6 +563,7 @@ async function save() {
     redirect_msg: $("f-redirect-msg").value.trim(),
     redirect_label: $("f-redirect-label").value.trim(),
     pixel_id: $("f-pixel").value.replace(/\D/g, ""),
+    videos: $("f-videos").value, playlist: $("f-playlist").value.trim(), aulas_msg: $("f-aulas-msg").value.trim(),
   };
   // qualificação: preset → JSON; "custom" → não mexe no JSON salvo
   const qual = $("f-qual").value;
@@ -565,10 +578,11 @@ async function save() {
     showMsg(false, "Informe o link de destino (https://…) para a página de redirecionamento."); return;
   }
   const existentes = editId ? (materiaisByPagina[editId] || []).length : 0;
+  if (tipoPagina === "aulas" && !pagina.videos.trim() && !pagina.playlist) { showMsg(false, "Informe os vídeos ou a playlist das aulas."); return; }
   if (tipoPagina === "material" && !existentes && !pendMats.length) {
     showMsg(false, "Adicione pelo menos um material (arquivo ou link externo)."); return;
   }
-  if (tipoPagina === "captura") pendMats = [];
+  if (tipoPagina !== "material") pendMats = [];
   for (const m of pendMats) {
     if (m.tipo === "file" && m.file.size > 20 * 1024 * 1024) {
       showMsg(false, '"' + m.file.name + '" passa de 20MB — use link externo para este material.'); return;
@@ -643,7 +657,9 @@ function edit(id) {
   $("f-url-ext").value = "";
   pendMats = [];
   const meta = p.metadata || {};
-  setTipo(meta.tipo === "captura" ? "captura" : "material", true);
+  setTipo(meta.tipo === "captura" ? "captura" : meta.tipo === "aulas" ? "aulas" : "material", true);
+  $("f-videos").value = Array.isArray(meta.videos) ? meta.videos.map(v => v.id + (v.titulo ? " | " + v.titulo : "")).join("\n") : "";
+  $("f-playlist").value = meta.playlist || ""; $("f-aulas-msg").value = meta.aulas_msg || "";
   $("f-perguntar-aluno").checked = meta.perguntar_aluno !== undefined ? !!meta.perguntar_aluno : meta.tipo === "captura";
   $("f-redirect-url").value = meta.redirect_url || "";
   $("f-redirect-msg").value = meta.redirect_msg || "";
@@ -856,7 +872,7 @@ function render() {
     mentorias.map(m => '<option value="' + m.id + '">' + m.name + "</option>").join("");
   $("tbody").innerHTML = paginas.map(p => `
     <tr>
-      <td title="${p.slug}">${p.titulo}<div style="color:var(--muted);font-size:11.5px">${(p.metadata && p.metadata.tipo === "captura") ? "🔗 redirecionamento · " : ""}${(p.metadata && p.metadata.pixel_id) ? "📡 pixel " + p.metadata.pixel_id + (p.metadata.qualification ? " · qualif. " + qualPresetOf(p.metadata.qualification) : "") + " · " : ""}${p.disciplina} · Prof. ${p.professor}</div></td>
+      <td title="${p.slug}">${p.titulo}<div style="color:var(--muted);font-size:11.5px">${(p.metadata && p.metadata.tipo === "captura") ? "🔗 redirecionamento · " : (p.metadata && p.metadata.tipo === "aulas") ? "🎬 aulas rastreadas · " : ""}${(p.metadata && p.metadata.pixel_id) ? "📡 pixel " + p.metadata.pixel_id + (p.metadata.qualification ? " · qualif. " + qualPresetOf(p.metadata.qualification) : "") + " · " : ""}${p.disciplina} · Prof. ${p.professor}</div></td>
       <td>${p.mentoria_nome || "—"}</td>
       <td><span class="pill ${p.status}">${p.status}</span></td>
       <td class="num">${p.views}</td>
